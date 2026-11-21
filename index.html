@@ -2154,6 +2154,15 @@ const DAY_TYPES = [
 ];
 const RELEASE_NOTES = [
   {
+    version: '2.21.1',
+    date: '2026-11-21',
+    title: 'Guardado de fichajes verificado',
+    changes: [
+      'El estado de sincronización conserva correctamente los cambios pendientes.',
+      'Al guardar un fichaje, la aplicación confirma el resultado y avisa si falla.'
+    ]
+  },
+  {
     version: '2.21.0',
     date: '2026-11-16',
     title: 'Descuento de días no laborables en la bolsa de teletrabajo',
@@ -6165,6 +6174,7 @@ async function performSaveDay(monthId, dayIdx, dayData) {
   if (!currentUser || !isOnline) {
     console.log('Guardando en cache local (no online o no user)');
     saveStateLocal();
+    if (currentUser && !isOnline) queueSyncChange(syncKey);
     updateSyncIndicator();
     return false;
   }
@@ -6190,13 +6200,13 @@ async function performSaveDay(monthId, dayIdx, dayData) {
     };
     console.log('Payload:', payload);
     
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/days?on_conflict=id`, {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/days?on_conflict=id&select=id,date,entrada,desayunoini,desayunofin,comidaini,comidafin,salida,teledia,teletarde,notas,tipo`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'apikey': SUPABASE_ANON_KEY,
         'Authorization': `Bearer ${currentSession.access_token}`,
-        'Prefer': 'resolution=merge-duplicates'
+        'Prefer': 'resolution=merge-duplicates,return=representation'
       },
       body: JSON.stringify(payload)
     });
@@ -6210,8 +6220,33 @@ async function performSaveDay(monthId, dayIdx, dayData) {
       throw new Error('Error guardando día: ' + res.status);
     }
 
+    const savedRows = JSON.parse(respText || '[]');
+    const savedRow = Array.isArray(savedRows)
+      ? savedRows.find(row => row.id === id)
+      : null;
+    const fieldsMatch = savedRow
+      && savedRow.date === payload.date
+      && (savedRow.entrada ?? '') === (payload.entrada ?? '')
+      && (savedRow.desayunoini ?? '') === (payload.desayunoini ?? '')
+      && (savedRow.desayunofin ?? '') === (payload.desayunofin ?? '')
+      && (savedRow.comidaini ?? '') === (payload.comidaini ?? '')
+      && (savedRow.comidafin ?? '') === (payload.comidafin ?? '')
+      && (savedRow.salida ?? '') === (payload.salida ?? '')
+      && Boolean(savedRow.teledia) === payload.teledia
+      && Boolean(savedRow.teletarde) === payload.teletarde
+      && (savedRow.notas ?? '') === (payload.notas ?? '')
+      && (savedRow.tipo ?? 'habil') === payload.tipo;
+    if (!fieldsMatch) {
+      throw new Error('Supabase no confirmó los valores guardados. El cambio sigue pendiente; pulsa para reintentar.');
+    }
+
     console.log('✓ Día guardado');
-    finishSyncOperation(syncKey, true);
+    activeSyncOperations = Math.max(0, activeSyncOperations - 1);
+    removeSyncChange(syncKey);
+    lastSuccessfulSync = new Date().toISOString();
+    if (syncQueue.length === 0) syncErrorMessage = '';
+    saveStateLocal();
+    updateSyncIndicator();
     return true;
   } catch (e) {
     console.error('Error saving day:', e);
@@ -6240,7 +6275,9 @@ function saveDay(monthId, dayIdx, dayData) {
   state.dayIdx = dayIdx;
   state.dayData = dayData;
   queueSyncChange(syncKey);
+  syncErrorMessage = '';
   saveStateLocal();
+  updateSyncIndicator();
   if (state.promise) return state.promise;
 
   state.promise = (async () => {
@@ -6786,11 +6823,30 @@ function saveDayEdit() {
   const day = months[currentMonthIdx].days[_deIdx];
   fields.forEach(f => { day[f] = tempDay[f]; });
   day.notas = document.getElementById('de-notas').value.trim();
-  closeModal('day-edit-modal');
   renderTable();
   renderStats();
-  saveDay(months[currentMonthIdx].id, _deIdx, day);
-  _deIdx = null;
+  const monthId = months[currentMonthIdx].id;
+  const dayIndex = _deIdx;
+  const saveButton = document.querySelector('#day-edit-modal .btn-primary');
+  if (saveButton) {
+    saveButton.disabled = true;
+    saveButton.textContent = 'Guardando…';
+  }
+  saveDay(monthId, dayIndex, day).then(saved => {
+    if (saveButton) {
+      saveButton.disabled = false;
+      saveButton.textContent = 'Guardar';
+    }
+    if (!saved) {
+      _showConfigToast(currentUser && isOnline
+        ? `No se confirmó el guardado: ${syncErrorMessage || 'pulsa «Sincronizado» para reintentar.'}`
+        : 'Guardado solo en este navegador; pendiente de conexión.', true);
+      return;
+    }
+    closeModal('day-edit-modal');
+    _showConfigToast('Fichaje guardado y confirmado en la nube.', false);
+    _deIdx = null;
+  });
 }
 
 
