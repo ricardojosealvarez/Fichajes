@@ -43,6 +43,7 @@
   }
   header {
     display: flex;
+    flex-wrap: wrap;
     flex: 0 0 auto;
     align-items: center;
     justify-content: space-between;
@@ -189,7 +190,7 @@
   }
   .tabs-wrap {
     display: flex;
-    flex: 1 1 0;
+    flex: 1 1 min(100%, var(--month-picker-width));
     align-items: center;
     gap: 3px;
     min-width: 0;
@@ -253,8 +254,11 @@
   }
   .add-month-btn:hover { border-color: var(--accent); color: var(--accent); }
   #month-actions {
+    --month-picker-width: 244px;
     flex: 1 1 0;
-    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: min(100%, var(--month-picker-width));
     overflow: hidden;
   }
   .main {
@@ -1275,7 +1279,7 @@
   }
 
   @media (max-width: 1100px) {
-    header { padding: 16px 20px; gap: 14px; flex-wrap: wrap; }
+    header { padding: 16px 20px; gap: 14px; }
     .header-status { margin-left: auto; }
     .dashboard-grid { grid-template-columns: 1fr; }
     .dashboard-panel-wide { grid-column: auto; }
@@ -1337,7 +1341,6 @@
       order: 3;
     }
     .tabs-wrap {
-      flex: 1;
       min-width: 0;
       max-width: none;
       overflow: hidden;
@@ -1589,6 +1592,16 @@
   }
 
   @media (max-width: 520px) {
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 44px), 1fr));
+      overflow: hidden;
+    }
+    .tabs .tab {
+      min-width: 0;
+      padding-inline: 2px;
+    }
+    .tabs .tab:not(.tab-nearby) { display: none; }
     .today-panel { grid-template-columns: 1fr; padding: 14px; }
     .today-panel-date { white-space: normal; }
     .today-panel-metrics {
@@ -1841,11 +1854,11 @@
       class="version-trigger"
       id="release-notes-trigger"
       type="button"
-      aria-label="Ver notas de la versión 2.21.0"
+      aria-label="Ver notas de la versión 2.21.2"
       aria-haspopup="dialog"
       aria-controls="release-notes-modal"
       onclick="openReleaseNotesModal()"
-    ><span id="app-version">v2.21.0</span></button>
+    ><span id="app-version">v2.21.2</span></button>
     <button id="signout-btn" style="
       padding: 6px 12px;
       background: transparent;
@@ -2153,6 +2166,15 @@ const DAY_TYPES = [
   { key: 'navidad',    label: 'Turno de navidad', color: '#ffb347' },
 ];
 const RELEASE_NOTES = [
+  {
+    version: '2.21.2',
+    date: '2026-11-26',
+    title: 'Selector de meses en pantallas estrechas',
+    changes: [
+      'El mes seleccionado y los meses vecinos disponibles se muestran junto a las dos flechas.',
+      'En el selector compacto, las flechas cambian la selección de mes en mes.'
+    ]
+  },
   {
     version: '2.21.1',
     date: '2026-11-21',
@@ -3294,12 +3316,17 @@ function parseExistingData() {
   months = [enero, febrero, marzo];
 }
 
+const compactMonthTabs = window.matchMedia('(max-width: 520px)');
+
 function renderTabs() {
-  const tabs = document.getElementById('tabs');
+  const tabs = document.querySelector('#tabs');
+  const firstNearbyIndex = Math.max(0, Math.min(currentMonthIdx - 1, months.length - 3));
   tabs.innerHTML = months.map((month, index) => {
+    const isActive = index === currentMonthIdx;
+    const isNearby = index >= firstNearbyIndex && index < firstNearbyIndex + 3;
     const fullLabel = `${MONTH_NAMES[month.month]} ${month.year}`;
     const compactLabel = `${MONTH_NAMES[month.month].slice(0, 3)} ${String(month.year).slice(-2)}`;
-    return `<button class="tab ${index === currentMonthIdx ? 'active' : ''}" onclick="switchMonth(${index})" aria-label="${fullLabel}" title="${fullLabel}">${compactLabel}</button>`;
+    return `<button class="tab${isActive ? ' active' : ''}${isNearby ? ' tab-nearby' : ''}" onclick="switchMonth(${index})" aria-label="${fullLabel}" title="${fullLabel}"${isActive ? ' aria-current="true"' : ''}>${compactLabel}</button>`;
   }).join('');
   tabs.onscroll = () => syncTabsViewport();
   renderHolidaySummary();
@@ -3325,14 +3352,22 @@ function centerActiveMonthTab(tabs) {
 }
 
 function syncTabsViewport(ensureActive = false) {
-  const tabs = document.getElementById('tabs');
-  const btnPrev = document.getElementById('tabs-prev');
-  const btnNext = document.getElementById('tabs-next');
+  const tabs = document.querySelector('#tabs');
+  const btnPrev = document.querySelector('#tabs-prev');
+  const btnNext = document.querySelector('#tabs-next');
   if (!tabs || !btnPrev || !btnNext) return;
 
+  const isCompact = compactMonthTabs.matches;
   const hasOverflow = tabs.scrollWidth > tabs.clientWidth + 1;
-  btnPrev.style.display = hasOverflow ? 'flex' : 'none';
-  btnNext.style.display = hasOverflow ? 'flex' : 'none';
+  const showArrows = isCompact || hasOverflow;
+  btnPrev.style.display = showArrows ? 'flex' : 'none';
+  btnNext.style.display = showArrows ? 'flex' : 'none';
+
+  if (isCompact) {
+    btnPrev.disabled = currentMonthIdx <= 0;
+    btnNext.disabled = currentMonthIdx >= months.length - 1;
+    return;
+  }
 
   if (ensureActive && hasOverflow) {
     centerActiveMonthTab(tabs);
@@ -3344,7 +3379,13 @@ function syncTabsViewport(ensureActive = false) {
 }
 
 function tabsScroll(dir) {
-  const tabs = document.getElementById('tabs');
+  if (compactMonthTabs.matches) {
+    const nextIndex = currentMonthIdx + dir;
+    if (nextIndex >= 0 && nextIndex < months.length) switchMonth(nextIndex);
+    return;
+  }
+
+  const tabs = document.querySelector('#tabs');
   if (!tabs) return;
   const distance = Math.max(160, tabs.clientWidth * 0.8);
   tabs.scrollBy({ left: dir * distance, behavior: 'smooth' });

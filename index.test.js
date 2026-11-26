@@ -1207,7 +1207,7 @@ test('mantiene coherentes la versión visible, las notas y la caché', () => {
   const releaseNotes = vm.runInContext('RELEASE_NOTES', context);
   const sortedNotes = context.getSortedReleaseNotes(releaseNotes);
 
-  assert.equal(releaseNotes[0].version, '2.21.0');
+  const currentVersion = releaseNotes[0].version;
   assert.equal(releaseNotes.at(-1).version, '2.3.17');
   assert.deepEqual(
     Array.from(releaseNotes, release => release.version),
@@ -1223,10 +1223,10 @@ test('mantiene coherentes la versión visible, las notas y la caché', () => {
     && Array.isArray(release.changes)
     && release.changes.length > 0
   ));
-  assert.match(html, /id="app-version">v2\.21\.0</);
+  assert.equal(html.match(/id="app-version">v([^<]+)</)?.[1], currentVersion);
   assert.match(html, /const APP_VERSION = RELEASE_NOTES\[0\]\.version;/);
   assert.match(html, /const swVersion = APP_VERSION;/);
-  assert.match(serviceWorker, /const APP_VERSION = '2\.21\.0';/);
+  assert.equal(serviceWorker.match(/const APP_VERSION = '([^']+)';/)?.[1], currentVersion);
 });
 
 test('actualiza desde Supabase al volver sin operaciones locales pendientes', () => {
@@ -1387,12 +1387,13 @@ test('la navegación mensual limita el contenido y actualiza sus controles', () 
   const previous = { style: {}, disabled: false };
   const next = { style: {}, disabled: false };
   const context = vm.createContext({
+    compactMonthTabs: {matches: false},
     document: {
-      getElementById: id => ({
-        tabs,
-        'tabs-prev': previous,
-        'tabs-next': next
-      })[id]
+      querySelector: selector => ({
+        '#tabs': tabs,
+        '#tabs-prev': previous,
+        '#tabs-next': next
+      })[selector]
     }
   });
   vm.runInContext(extractFunction('syncTabsViewport'), context);
@@ -1412,6 +1413,66 @@ test('la navegación mensual limita el contenido y actualiza sus controles', () 
   context.syncTabsViewport();
   assert.equal(previous.style.display, 'none');
   assert.equal(next.style.display, 'none');
+});
+
+test('el selector compacto mantiene juntos los meses vecinos y navega con ambas flechas', () => {
+  const tabs = {scrollWidth: 180, clientWidth: 180};
+  const previous = {style: {}};
+  const next = {style: {}};
+  const context = vm.createContext({
+    compactMonthTabs: {matches: true},
+    months: Array.from({length: 6}, (_, month) => ({month, year: 2026})),
+    currentMonthIdx: 3,
+    document: {
+      querySelector: selector => ({
+        '#tabs': tabs,
+        '#tabs-prev': previous,
+        '#tabs-next': next
+      })[selector]
+    },
+    requestAnimationFrame: callback => callback(),
+    renderHolidaySummary: () => {},
+    renderWorkdayConfig: () => {},
+    renderTeleworkConfig: () => {},
+    updateTeleWarningBanner: () => {},
+    renderActiveView: () => {}
+  });
+  vm.runInContext(extractConstArray('MONTH_NAMES'), context);
+  ['renderTabs', 'syncTabsViewport', 'tabsScroll', 'switchMonth'].forEach(name =>
+    vm.runInContext(extractFunction(name), context)
+  );
+  const nearbyMonths = () => Array.from(
+    tabs.innerHTML.matchAll(/class="tab(?: active)? tab-nearby" onclick="switchMonth\((\d+)\)"/g),
+    match => Number(match[1])
+  );
+
+  context.renderTabs();
+  assert.deepEqual(nearbyMonths(), [2, 3, 4]);
+  assert.equal(previous.style.display, 'flex');
+  assert.equal(next.style.display, 'flex');
+
+  context.tabsScroll(1);
+  assert.equal(context.currentMonthIdx, 4);
+  assert.deepEqual(nearbyMonths(), [3, 4, 5]);
+  context.tabsScroll(1);
+  context.tabsScroll(1);
+  assert.equal(context.currentMonthIdx, 5);
+  assert.deepEqual(nearbyMonths(), [3, 4, 5]);
+  assert.equal(next.disabled, true);
+
+  context.tabsScroll(-1);
+  assert.equal(context.currentMonthIdx, 4);
+  assert.equal(next.disabled, false);
+  context.switchMonth(0);
+  context.tabsScroll(-1);
+  assert.equal(context.currentMonthIdx, 0);
+  assert.deepEqual(nearbyMonths(), [0, 1, 2]);
+  assert.equal(previous.disabled, true);
+
+  context.months = context.months.slice(0, 1);
+  context.renderTabs();
+  assert.deepEqual(nearbyMonths(), [0]);
+  assert.equal(next.disabled, true);
 });
 
 test('centra con precisión la pestaña del mes activo', () => {
