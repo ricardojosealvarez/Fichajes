@@ -127,8 +127,9 @@ const createTeleworkContext = (overrides = {}) => {
     'normalizeWorkdayConfigs', 'getWorkdayConfig', 'renderWorkdayConfig',
     'changeWorkdayYear', 'updateWorkdayConfig', 'parseTimeInput', 'parseJIDate'
   ].forEach(name => vm.runInContext(extractFunction(name), context));
+  vm.runInContext(html.match(/^const _SEQ_FIELDS = .*;$/m)[0], context);
   [
-    'timeToMins', 'minsToTime', 'calcSuma', 'calcTeleTardeConsumed',
+    'timeToMins', 'minsToTime', 'validateDaySequence', 'calcSuma', 'calcTeleTardeConsumed', 'isCompleteTeleworkPunch',
     'parseTeleworkDuration', 'normalizeTeleworkAllocations', 'normalizeTeleworkPercentages', 'getTeleworkPercent', 'getTeleworkDayDeductions', 'getEffectiveTeleworkAllocation', 'updateTeleworkEffectiveLabels', 'updateTeleworkPercent', 'readTeleworkAllocations',
     'renderTeleworkConfig', 'changeTeleworkYear', 'updateTeleworkAllocation',
     'validateTeleworkTime', 'getTeleBolsaForQuarter', 'getQuarterForMonth',
@@ -278,6 +279,41 @@ test('el consumo de teletrabajo respeta las reglas de jornada de cada año', () 
   assert.equal(context.getTeleConsumedUntil(context.months[1], new Date(2027, 0, 31)), 420);
 });
 
+test('Estadísticas usa la bolsa efectiva y el consumo hasta hoy del mismo trimestre en todos los periodos', () => {
+  class AuditDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [2026, 11, 10])); }
+  }
+  const day = (year, month, date, fields = {}) => createTeleDay(year, month, {
+    date: new AuditDate(year, month, date), ...fields
+  });
+  const {context} = createWorkdayContext({
+    Date: AuditDate, currentMonthIdx: 1, months: [
+      {year: 2026, month: 8, days: [day(2026, 8, 30)]},
+      {year: 2026, month: 9, days: [day(2026, 9, 29)]},
+      {year: 2026, month: 10, days: [
+        day(2026, 10, 2, {tipo: 'vacaciones'}), day(2026, 10, 3)
+      ]},
+      {year: 2026, month: 11, days: [
+        day(2026, 11, 10, {teleDia: false, teleTarde: true, comidaIni: '14:00', comidaFin: '15:00', salida: '17:00'}),
+        day(2026, 11, 14, {tipo: 'propios'}), day(2026, 11, 15)
+      ]},
+      {year: 2027, month: 0, days: [day(2027, 0, 4)]}
+    ],
+    DAY_TYPES: [{key: 'habil'}, {key: 'vacaciones'}, {key: 'propios'}],
+    getDashboardBucketLabel: () => 'Grupo', getDashboardPeriodLabel: () => 'Periodo'
+  });
+  ['getDashboardMonthIndexes', 'buildDashboardData'].forEach(name => vm.runInContext(extractFunction(name), context));
+  context.applyConfigToDOM({teleworkByYear: {2026: {t4: '23:00'}}, teleworkPercentByYear: {2026: 50}});
+
+  for (const period of ['month', 'quarter', 'year']) {
+    context.dashboardPeriod = period;
+    const result = context.buildDashboardData();
+    assert.equal(result.teleQuarter, 4, period);
+    assert.equal(context.minsToTime(result.teleQuarterConsumed), '16:00', period);
+    assert.equal(context.minsToTime(result.teleRemaining), '-00:44', period);
+  }
+});
+
 test('el trimestre que cruza de año calcula los objetivos con cada configuración anual', () => {
   class AuditDate extends Date {
     constructor(...args) { super(...(args.length ? args : [2028, 0, 1])); }
@@ -413,6 +449,182 @@ test('descuenta el porcentaje anual de vacaciones, asuntos propios y navidad por
   context.teleworkConfigYear = 2027;
   assert.equal(context.getTeleworkDayDeductions(2027)[3], 3 * 370);
   assert.equal(context.getEffectiveTeleworkAllocation(2027, 3), 2400 - 1110);
+});
+
+test('el descuento usa la jornada de cada fecha y redondea medio minuto hacia arriba', () => {
+  const day = (month, date, tipo) => createTeleDay(2026, month, {date: new Date(2026, month, date), tipo});
+  const {context} = createWorkdayContext({months: [
+    {year: 2026, month: 5, days: [
+      day(5, 11, 'propios'), day(5, 12, 'vacaciones'), day(5, 15, 'navidad'),
+      day(5, 16, 'festivo'), day(5, 17, 'puente')
+    ]},
+    {year: 2026, month: 6, days: [day(6, 1, 'vacaciones')]}
+  ]});
+  context.applyConfigToDOM({
+    workdayByYear: {2026: {horaDayInv: '00:50', horaDayVer: '06:30', jiInicio: '12/06', jiFin: '15/06'}}
+  });
+
+  for (const [percent, secondQuarter, thirdQuarter] of [[0, 0, 0], [29, 241, 15], [100, 830, 50]]) {
+    context.teleworkPercentByYear[2026] = percent;
+    assert.deepEqual(Array.from(context.getTeleworkDayDeductions(2026)), [0, secondQuarter, thirdQuarter, 0]);
+  }
+});
+
+test('el panel de teletrabajo actualiza el saldo aplicable al cambiar el porcentaje o la jornada', () => {
+  const {context, inputs} = createWorkdayContext({
+    currentAppView: 'records', renderPendingPunches: () => {}, renderTable: () => {}, renderStats: () => {},
+    months: [{year: 2026, month: 11, days: [createTeleDay(2026, 11, {tipo: 'propios'})]}]
+  });
+  ['recalcAll', 'renderActiveView'].forEach(name => vm.runInContext(extractFunction(name), context));
+  context.applyConfigToDOM({teleworkByYear: {2026: {t4: '20:00'}}});
+
+  const percent = inputs['cfg-tele-percent'];
+  percent.value = '50';
+  assert.equal(context.updateTeleworkPercent(percent), true);
+  assert.equal(inputs['cfg-tele-effective-4'].textContent, 'Aplicable: 16:08 · descuento 03:52');
+
+  const winterHours = inputs['cfg-hora-day-inv'];
+  winterHours.value = '08:00';
+  assert.equal(context.updateWorkdayConfig(winterHours, 'horaDayInv'), true);
+  assert.equal(inputs['cfg-tele-effective-4'].textContent, 'Aplicable: 16:00 · descuento 04:00');
+});
+
+test('el teletrabajo completo y de tarde solo consumen minutos válidos de la jornada', () => {
+  const {context} = createTeleworkContext();
+  const cfg = context.getConfig();
+  const lunch = {comidaIni: '14:00', comidaFin: '14:30'};
+  const afternoon = {...lunch, teleDia: false, teleTarde: true, salida: '18:00'};
+  const cases = [
+    ['día completo sin pausas', {}, 420],
+    ['datos históricos con segundos y pausas', {
+      ...lunch, entrada: '08:00:00', salida: '18:00:00',
+      desayunoIni: '09:00:00', desayunoFin: '09:25:00'
+    }, 530],
+    ['tope de once horas', {entrada: '07:00', salida: '22:00'}, 660],
+    ['pausa de comida más corta que el mínimo', afternoon, 180],
+    ['pausa de comida más larga que el mínimo', {...afternoon, comidaFin: '15:30'}, 150],
+    ['tarde sin pausa registrada', {...afternoon, comidaIni: '', comidaFin: ''}, 0],
+    ['salida antes de cumplirse la pausa mínima', {...afternoon, salida: '14:55'}, 0],
+    ['tarde limitada por el total computado', {
+      ...afternoon, entrada: '07:00', comidaIni: '07:10', comidaFin: '08:00', salida: '23:00'
+    }, 660, {...cfg, horaLunch: 0}],
+    ['tarde limitada por la hora mínima de entrada', afternoon, 90, {...cfg, hourIn: 990, horaMinsalida: 1140}],
+    ['marcas antiguas duplicadas', {...lunch, teleDia: true, teleTarde: true, salida: '18:00'}, 540],
+    ['sin marca de teletrabajo', {teleDia: false}, 0],
+    ['festivo con marca antigua', {tipo: 'festivo'}, 0],
+    ['sin entrada', {entrada: ''}, 0],
+    ['viernes sin salida confirmada', {date: new Date(2026, 11, 18), salida: ''}, 0],
+    ['descanso a medias', {desayunoIni: '09:00'}, 0],
+    ['comida a medias', {comidaFin: '14:30'}, 0],
+    ['hora inválida', {entrada: '08:60'}, 0],
+    ['hora malformada', {salida: '17:00x'}, 0],
+    ['tipo de hora inválido', {salida: 1700}, 0],
+    ['pausas solapadas', {...afternoon, desayunoIni: '13:40', desayunoFin: '14:10'}, 0],
+    ['salida anterior a la entrada', {entrada: '16:00'}, 0],
+    ['jornada con suma negativa', {}, 0, {...cfg, hourIn: 960}]
+  ];
+
+  for (const [label, fields, expected, config = cfg] of cases) {
+    assert.equal(context.getTeleDayConsumed(createTeleDay(2026, 11, fields), config), expected, label);
+  }
+});
+
+test('los asuntos propios de diciembre no devuelven horas a la bolsa de teletrabajo', () => {
+  const day = (date, fields) => createTeleDay(2026, 11, {date: new Date(2026, 11, date), ...fields});
+  const afternoon = {salida: '17:00', comidaIni: '15:00', comidaFin: '15:30'};
+  const days = [
+    day(11, {salida: '13:45'}),
+    day(14, {tipo: 'propios', entrada: '', salida: '', teleDia: false}),
+    day(15, afternoon),
+    day(16, {...afternoon, teleDia: false, teleTarde: true}),
+    day(17, {tipo: 'propios', entrada: '', salida: '', teleDia: false}),
+    day(18, {salida: '14:00'}),
+    day(21, {tipo: 'propios', entrada: '', salida: '', teleDia: false})
+  ];
+  const {context} = createTeleworkContext({
+    months: [{year: 2026, month: 11, days}],
+    teleworkAllocations: {2026: {t4: '33:54'}},
+    teleworkPercentByYear: {2026: 80},
+    getHoraDay: () => 7 * 60 + 43
+  });
+
+  const balances = Array.from(context.computeTeleBolsaPerDay(), ({bolsa}) => context.minsToTime(bolsa));
+  assert.deepEqual(balances, ['09:39', '09:39', '01:39', '00:39', '00:39', '-05:21', '-05:21']);
+});
+
+test('el editor solo aplica la marca de teletrabajo al guardar el fichaje', async () => {
+  const day = createTeleDay(2026, 11, {
+    teleDia: false, comidaIni: '14:00', comidaFin: '15:00', salida: '17:00'
+  });
+  const savedModes = [];
+  const {context, inputs} = createTeleworkContext({
+    months: [{id: 'december', year: 2026, month: 11, days: [day]}],
+    _deIdx: null, dayEditTeleMode: null,
+    renderTable: () => {}, renderStats: () => {}, _showConfigToast: () => {},
+    saveDay: async (_monthId, _dayIndex, savedDay) => {
+      savedModes.push([savedDay.teleDia, savedDay.teleTarde]);
+      return true;
+    }
+  });
+  for (const key of [
+    'day-edit-subtitle', 'day-edit-date-row', 'day-edit-modal', 'de-tele-dia', 'de-tele-tarde',
+    'de-entrada', 'de-salida', 'de-desayunoIni', 'de-desayunoFin', 'de-comidaIni', 'de-comidaFin', 'de-notas'
+  ]) {
+    inputs[key] = {value: '', style: {}, classList: {add: () => {}, remove: () => {}, toggle: () => {}}};
+  }
+  [
+    'renderDayEditTeleButtons', '_dePopulateFields', 'openDayEdit', 'deToggleTele', 'saveDayEdit', 'closeModal'
+  ].forEach(name => vm.runInContext(extractFunction(name), context));
+
+  context.openDayEdit(0);
+  context.deToggleTele('dia');
+  assert.equal(inputs['de-tele-tarde'].disabled, true);
+  context.closeModal('day-edit-modal');
+  assert.equal(context.getTeleDayConsumed(day, context.getConfig()), 0);
+  assert.deepEqual(savedModes, []);
+
+  context.openDayEdit(0);
+  assert.equal(inputs['de-tele-tarde'].disabled, false);
+  context.deToggleTele('tarde');
+  context.saveDayEdit();
+  await Promise.resolve();
+  assert.deepEqual(savedModes, [[false, true]]);
+  assert.equal(context.getTeleDayConsumed(day, context.getConfig()), 120);
+});
+
+test('el CSV mantiene el trimestre de los fichajes y no convierte una salida prevista en real', () => {
+  let csv;
+  const {context} = createWorkdayContext({
+    months: [{year: 2026, month: 9, days: [
+      createTeleDay(2026, 9, {date: new Date(2026, 9, 1)}),
+      createTeleDay(2026, 9, {date: new Date(2026, 9, 2), salida: ''})
+    ]}],
+    DAY_NAMES: [], MONTH_NAMES: [], applyConfiguredHolidays: month => month,
+    saveState: () => {}, renderTabs: () => {}, renderTable: () => {}, renderStats: () => {}, setImportFeedback: () => {},
+    downloadBlob: text => { csv = text; }
+  });
+  [
+    'exportCSV', 'importCSV', 'parseCSVLine', 'getCsvPunchDate', 'addCalendarDays', 'createMonthData',
+    'getWorkdays', 'getPrevMonthEndABS'
+  ].forEach(name => vm.runInContext(extractFunction(name), context));
+  context.exportCSV();
+  const rows = csv.trim().split('\n').map(context.parseCSVLine);
+  assert.equal(rows[1][1], '2026-10-01');
+  assert.equal(rows[2][1], '2026-10-02');
+  assert.equal(rows[2][9], '');
+  assert.notEqual(rows[2][10], '');
+
+  const oldCsv = csv.replace('"2026-10-01"', '"2026-09-30"').replace('"2026-10-02"', '"2026-10-01"');
+  for (const exported of [csv, oldCsv]) {
+    context.months = [];
+    context.importCSV(exported);
+    const [october] = context.months;
+    assert.equal(october.month, 9);
+    assert.equal(october.days[0].teleDia, true);
+    assert.equal(october.days[1].teleDia, true);
+    assert.equal(october.days[1].salida, '');
+    assert.deepEqual({...context.getTeleConsumedByQuarter(2026)}, {0: 0, 1: 0, 2: 0, 3: 420});
+  }
 });
 
 test('configura años sin meses y cambia de año sin alterar otras bolsas', () => {
@@ -845,9 +1057,9 @@ test('el dashboard calcula cobertura y diferencia hasta hoy', () => {
     getDashboardBucketLabel: () => 'Sem 1',
     getDashboardPeriodLabel: () => 'Enero 2020',
     getTeleConsumedUntil: () => 0,
-    getTeleBolsaForQuarter: (year, month) => {
+    getEffectiveTeleworkAllocation: (year, quarter) => {
       assert.equal(year, 2020);
-      assert.equal(month, 0);
+      assert.equal(quarter, 0);
       return 0;
     },
     getQuarterForMonth: () => 0
@@ -1945,6 +2157,7 @@ test('serializa guardados del mismo día y conserva la versión más reciente', 
     getDaySyncKey: () => 'day:month-1:day-1',
     queueSyncChange: () => {},
     saveStateLocal: () => {},
+    updateSyncIndicator: () => {},
     performSaveDay: async (_monthId, _dayIdx, target) => {
       active++;
       maxActive = Math.max(maxActive, active);

@@ -1,4 +1,4 @@
-const APP_VERSION = '2.21.2';
+const APP_VERSION = '2.21.4';
 const CACHE_NAME = `fichajes-v${APP_VERSION}`;
 const ASSETS_TO_CACHE = [
   './',

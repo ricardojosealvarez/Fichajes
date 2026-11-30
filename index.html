@@ -1854,11 +1854,11 @@
       class="version-trigger"
       id="release-notes-trigger"
       type="button"
-      aria-label="Ver notas de la versión 2.21.2"
+      aria-label="Ver notas de la versión 2.21.4"
       aria-haspopup="dialog"
       aria-controls="release-notes-modal"
       onclick="openReleaseNotesModal()"
-    ><span id="app-version">v2.21.2</span></button>
+    ><span id="app-version">v2.21.4</span></button>
     <button id="signout-btn" style="
       padding: 6px 12px;
       background: transparent;
@@ -2166,6 +2166,25 @@ const DAY_TYPES = [
   { key: 'navidad',    label: 'Turno de navidad', color: '#ffb347' },
 ];
 const RELEASE_NOTES = [
+  {
+    version: '2.21.4',
+    date: '2026-11-30',
+    title: 'Revisión de la bolsa de teletrabajo',
+    changes: [
+      'Estadísticas aplica los descuentos por permisos y muestra el consumo del trimestre natural hasta hoy.',
+      'Solo se descuenta teletrabajo de fichajes completos y coherentes.',
+      'La marca de teletrabajo del editor se aplica al guardar el fichaje.',
+      'El CSV conserva las fechas locales y las horas de salida registradas.'
+    ]
+  },
+  {
+    version: '2.21.3',
+    date: '2026-11-30',
+    title: 'Corrección del saldo de teletrabajo por día',
+    changes: [
+      'La tabla respeta el descuento trimestral por asuntos propios, vacaciones y turno de navidad al calcular el saldo de cada día.'
+    ]
+  },
   {
     version: '2.21.2',
     date: '2026-11-26',
@@ -3626,7 +3645,6 @@ function updateTeleworkAllocation(input, quarter) {
     ...teleworkAllocations[year],
     [`t${quarter}`]: value
   };
-  updateTeleworkEffectiveLabels();
   recalcAll();
   return true;
 }
@@ -3645,22 +3663,22 @@ function getTeleBolsaForQuarter(year, month) {
 
 function getTeleworkDayDeductions(year) {
   const deductions = [0, 0, 0, 0];
-  const percent = getTeleworkPercent(year) / 100;
+  const percent = getTeleworkPercent(year);
   if (!percent) return deductions;
   const affectedTypes = new Set(['propios', 'vacaciones', 'navidad']);
   for (const month of months) {
     if (month.year !== year) continue;
+    const quarter = getQuarterForMonth(month.month);
     for (const day of month.days) {
       if (!affectedTypes.has(day.tipo)) continue;
-      const quarter = getQuarterForMonth(month.month);
-      deductions[quarter] += Math.round(getHoraDay(day.date) * percent);
+      deductions[quarter] += Math.round(getHoraDay(day.date) * percent / 100);
     }
   }
   return deductions;
 }
 
-function getEffectiveTeleworkAllocation(year, quarter) {
-  return getTeleBolsaForQuarter(year, quarter * 3) - getTeleworkDayDeductions(year)[quarter];
+function getEffectiveTeleworkAllocation(year, quarter, deductions = getTeleworkDayDeductions(year)) {
+  return getTeleBolsaForQuarter(year, quarter * 3) - deductions[quarter];
 }
 
 function updateTeleworkEffectiveLabels() {
@@ -3669,8 +3687,7 @@ function updateTeleworkEffectiveLabels() {
   for (let quarter = 0; quarter < 4; quarter++) {
     const label = document.querySelector(`#cfg-tele-effective-${quarter + 1}`);
     if (!label) continue;
-    const allocation = getTeleBolsaForQuarter(year, quarter * 3);
-    const effective = allocation - deductions[quarter];
+    const effective = getEffectiveTeleworkAllocation(year, quarter, deductions);
     label.textContent = `Aplicable: ${minsToTime(effective)} · descuento ${minsToTime(deductions[quarter])}`;
   }
 }
@@ -3683,17 +3700,30 @@ function calcTeleTardeConsumed(day, cfg) {
   const salida = timeToMins(day.salida);
   if (comIni === null || comFin === null || salida === null) return 0;
 
-  const effectiveComFin = Math.max(comFin, comIni + (cfg.horaLunch || 0));
-  return Math.max(salida - effectiveComFin, 0);
+  const afternoonStart = Math.max(comFin, comIni + cfg.horaLunch, cfg.hourIn);
+  return Math.max(salida - afternoonStart, 0);
+}
+
+/** Comprueba las horas registradas antes de cargar consumo a la bolsa. */
+function isCompleteTeleworkPunch(day) {
+  if (!day.entrada || !day.salida) return false;
+  if (Boolean(day.desayunoIni) !== Boolean(day.desayunoFin) ||
+      Boolean(day.comidaIni) !== Boolean(day.comidaFin)) return false;
+
+  const clockTime = /^(?:[01]?\d|2[0-3]):(?:[0-5]?\d)(?::[0-5]\d(?:\.\d+)?)?$/;
+  const hasInvalidTime = _SEQ_FIELDS.some(field => {
+    const value = day[field];
+    return value != null && value !== '' && (typeof value !== 'string' || !clockTime.test(value));
+  });
+  return !hasInvalidTime && validateDaySequence(day).length === 0;
 }
 
 function getTeleDayConsumed(day, cfg) {
-  if (day.tipo !== 'habil' || !day.entrada) return 0;
+  if (day.tipo !== 'habil' || (!day.teleDia && !day.teleTarde) || !isCompleteTeleworkPunch(day)) return 0;
   const suma = calcSuma(day, cfg);
-  if (suma === null) return 0;
+  if (!Number.isFinite(suma) || suma <= 0) return 0;
   if (day.teleDia) return suma;
-  if (day.teleTarde) return calcTeleTardeConsumed(day, cfg);
-  return 0;
+  return Math.min(suma, calcTeleTardeConsumed(day, cfg));
 }
 
 function getTeleConsumedByQuarter(year, beforeMonth = 12) {
@@ -3711,14 +3741,15 @@ function computeTeleBolsa(targetMonthIdx) {
   const target = months[targetMonthIdx] ?? months[months.length - 1];
   const year = target?.year ?? new Date().getFullYear();
   const consumed = getTeleConsumedByQuarter(year, months[targetMonthIdx]?.month ?? 12);
+  const deductions = getTeleworkDayDeductions(year);
   const warnings = [];
   for (let q = 0; q < 4; q++) {
-    const alloc = getEffectiveTeleworkAllocation(year, q);
+    const alloc = getEffectiveTeleworkAllocation(year, q, deductions);
     const rem = alloc - consumed[q];
     if (rem < 0) warnings.push({year, quarter: q + 1, deficit: -rem});
   }
   const curQ = getQuarterForMonth(target?.month ?? 0);
-  const alloc = getEffectiveTeleworkAllocation(year, curQ);
+  const alloc = getEffectiveTeleworkAllocation(year, curQ, deductions);
   const bolsa = alloc - consumed[curQ];
   return {bolsa, warnings, consumed, curQ, year};
 }
@@ -3729,13 +3760,11 @@ function computeTeleBolsaPerDay() {
   const m = months[currentMonthIdx];
   if (!m) return [];
   const cfg = getConfig(m.year);
+  // El saldo inicial ya incluye los descuentos por tipo de día de todo el trimestre.
   let bolsaRunning = computeTeleBolsa(currentMonthIdx).bolsa;
   const result = [];
 
   for (const day of m.days) {
-    if (['propios', 'vacaciones', 'navidad'].includes(day.tipo)) {
-      bolsaRunning += Math.round(getHoraDay(day.date) * getTeleworkPercent(m.year) / 100);
-    }
     bolsaRunning -= getTeleDayConsumed(day, cfg);
     result.push({bolsa: bolsaRunning, warn: bolsaRunning < 0});
   }
@@ -4145,6 +4174,7 @@ function renderStats() {
 }
 
 function renderActiveView() {
+  updateTeleworkEffectiveLabels();
   renderPendingPunches();
   if (currentAppView === 'dashboard') {
     renderDashboard();
@@ -4391,19 +4421,9 @@ function buildDashboardData() {
   }
 
   const focusMonth = months[currentMonthIdx];
-  const selectedLastMonth = months[indexes[indexes.length - 1]];
-  const selectedEnd = new Date(
-    selectedLastMonth.year,
-    selectedLastMonth.month + 1,
-    0,
-    23,
-    59,
-    59,
-    999
-  );
-  const teleEnd = selectedEnd < now ? selectedEnd : now;
-  const currentQuarterConsumed = getTeleConsumedUntil(focusMonth, teleEnd);
-  const currentQuarterAllocation = getTeleBolsaForQuarter(focusMonth.year, focusMonth.month);
+  const currentQuarter = getQuarterForMonth(focusMonth.month);
+  const currentQuarterConsumed = getTeleConsumedUntil(focusMonth, now);
+  const currentQuarterAllocation = getEffectiveTeleworkAllocation(focusMonth.year, currentQuarter);
   const distributionTotal = morningMinutes + afternoonMinutes;
   const morningPercentage = distributionTotal > 0
     ? Math.round(morningMinutes / distributionTotal * 100)
@@ -4421,7 +4441,7 @@ function buildDashboardData() {
     teleConsumed,
     teleQuarterConsumed: currentQuarterConsumed,
     teleRemaining: currentQuarterAllocation - currentQuarterConsumed,
-    teleQuarter: getQuarterForMonth(focusMonth.month) + 1,
+    teleQuarter: currentQuarter + 1,
     averageEntry: averageDays > 0 ? Math.round(entryTotal / averageDays) : null,
     averageExit: averageDays > 0 ? Math.round(exitTotal / averageDays) : null,
     morningPercentage,
@@ -4890,10 +4910,7 @@ function setDayType(idx, tipo) {
     months[currentMonthIdx].days[idx].teleTarde = false;
   }
   openMenuIdx = null;
-  renderTable();
-  renderStats();
-  updateTeleworkEffectiveLabels();
-  updateTeleWarningBanner();
+  renderActiveView();
 }
 
 // Close menus on outside click
@@ -4964,11 +4981,11 @@ function exportCSV() {
     abs = bolsaDay.abs;
     csv += [
       day.date.toLocaleDateString('es-ES'),
-      day.date.toISOString().slice(0,10),
+      toLocalIsoDate(day.date),
       DAY_NAMES[dow],
       day.tipo,
       day.entrada, day.desayunoIni, day.desayunoFin,
-      day.comidaIni, day.comidaFin, bolsaDay.salida,
+      day.comidaIni, day.comidaFin, day.salida,
       bolsaDay.suma !== null ? minsToTime(bolsaDay.suma) : '',
       bolsaDay.diario !== null ? minsToTime(bolsaDay.diario) : '',
       day.teleDia   ? 'Sí' : 'No',
@@ -5135,27 +5152,22 @@ function importCSV(text) {
     'Exporta de nuevo desde la app actual.'
   );
 
-  const rows = lines.slice(1).map(l => parseCSVLine(l));
-  if (rows.length === 0) throw new Error('No hay filas de datos.');
-
-  // Determine year/month from first valid row
-  const firstISO = rows.find(r => r[isoIdx])?.at(isoIdx);
-  if (!firstISO) throw new Error('No se encontró ninguna fecha válida.');
-  const refDate = new Date(firstISO);
+  const rows = lines.slice(1).map(line => {
+    const row = parseCSVLine(line);
+    const date = getCsvPunchDate(row[isoIdx], row[fechaIdx]);
+    return {row, date};
+  });
+  const refDate = rows.find(entry => entry.date)?.date;
+  if (!refDate) throw new Error('No se encontró ninguna fecha válida.');
   const year = refDate.getFullYear();
   const month = refDate.getMonth();
 
-  // Build month data
   const newMonthData = createMonthData(year, month);
+  const slots = new Map(newMonthData.days.map(day => [toLocalIsoDate(day.date), day]));
 
-  for (const row of rows) {
-    const iso = row[isoIdx];
-    if (!iso) continue;
-    const d = new Date(iso);
-    // Find matching day slot
-    const slot = newMonthData.days.find(day =>
-      day.date.toISOString().slice(0,10) === iso
-    );
+  for (const {row, date} of rows) {
+    if (!date) continue;
+    const slot = slots.get(toLocalIsoDate(date));
     if (!slot) continue;
     slot.tipo       = row[tipoIdx]  || 'habil';
     slot.entrada    = row[entIdx]   || '';
@@ -5188,6 +5200,22 @@ function importCSV(text) {
   setImportFeedback(
     `${MONTH_NAMES[month]} ${year} importado correctamente (${rows.length} filas procesadas).`, 'ok'
   );
+}
+
+/** Recupera la fecha local de los CSV antiguos que exportaban el ISO en UTC. */
+function getCsvPunchDate(iso, displayDate) {
+  const date = new Date(`${iso}T00:00:00`);
+  if (toLocalIsoDate(date) !== iso) return null;
+
+  const localParts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(displayDate);
+  if (!localParts) return date;
+  const [, day, month, year] = localParts;
+  const localIso = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+  const localDate = new Date(`${localIso}T00:00:00`);
+  if (toLocalIsoDate(localDate) === localIso && toLocalIsoDate(addCalendarDays(date, 1)) === localIso) {
+    return localDate;
+  }
+  return date;
 }
 
 function parseCSVLine(line) {
@@ -5379,7 +5407,7 @@ function updateTeleWarningBanner() {
   const qNames = ['T1 (Ene–Mar)', 'T2 (Abr–Jun)', 'T3 (Jul–Sep)', 'T4 (Oct–Dic)'];
   const msgs = [];
   for (let q = 0; q < 4; q++) {
-    const alloc = getTeleBolsaForQuarter(year, q * 3) - deductions[q];
+    const alloc = getEffectiveTeleworkAllocation(year, q, deductions);
     const rem = alloc - consumed[q];
     if (rem < 0) msgs.push(`⚠ ${year} · ${qNames[q]}: excedido en ${minsToTime(-rem)}`);
   }
@@ -6783,6 +6811,18 @@ async function initApp() {
 
 // Day Edit Modal
 let _deIdx = null;
+let dayEditTeleMode = null;
+
+function renderDayEditTeleButtons(isHabil) {
+  const btnDia = document.querySelector('#de-tele-dia');
+  const btnTarde = document.querySelector('#de-tele-tarde');
+  const isDia = dayEditTeleMode === 'dia';
+  const isTarde = dayEditTeleMode === 'tarde';
+  btnDia.classList.toggle('active-dia', isDia);
+  btnTarde.classList.toggle('active-tarde', isTarde);
+  btnDia.disabled = !isHabil || isTarde;
+  btnTarde.disabled = !isHabil || isDia;
+}
 
 function _dePopulateFields(day) {
   const isHabil = day.tipo === 'habil';
@@ -6792,12 +6832,8 @@ function _dePopulateFields(day) {
     el.disabled = !isHabil;
   });
   document.getElementById('de-notas').value = day.notas || '';
-  const btnDia   = document.getElementById('de-tele-dia');
-  const btnTarde = document.getElementById('de-tele-tarde');
-  btnDia.className   = 'day-edit-tele-btn' + (day.teleDia   ? ' active-dia'   : '');
-  btnTarde.className = 'day-edit-tele-btn' + (day.teleTarde ? ' active-tarde' : '');
-  btnDia.disabled   = !isHabil || day.teleTarde;
-  btnTarde.disabled = !isHabil || day.teleDia;
+  dayEditTeleMode = day.teleDia ? 'dia' : day.teleTarde ? 'tarde' : null;
+  renderDayEditTeleButtons(isHabil);
 }
 
 function openDayEdit(idx) {
@@ -6840,14 +6876,9 @@ function deLoadDate() {
 function deToggleTele(mode) {
   if (_deIdx === null) return;
   const day = months[currentMonthIdx].days[_deIdx];
-  if (mode === 'dia') { day.teleDia = !day.teleDia; if (day.teleDia) day.teleTarde = false; }
-  else               { day.teleTarde = !day.teleTarde; if (day.teleTarde) day.teleDia = false; }
-  const btnDia   = document.getElementById('de-tele-dia');
-  const btnTarde = document.getElementById('de-tele-tarde');
-  btnDia.className   = 'day-edit-tele-btn' + (day.teleDia   ? ' active-dia'   : '');
-  btnTarde.className = 'day-edit-tele-btn' + (day.teleTarde ? ' active-tarde' : '');
-  btnDia.disabled   = day.teleTarde;
-  btnTarde.disabled = day.teleDia;
+  if (day.tipo !== 'habil') return;
+  dayEditTeleMode = dayEditTeleMode === mode ? null : mode;
+  renderDayEditTeleButtons(true);
 }
 
 function saveDayEdit() {
@@ -6863,6 +6894,8 @@ function saveDayEdit() {
   }
   const day = months[currentMonthIdx].days[_deIdx];
   fields.forEach(f => { day[f] = tempDay[f]; });
+  day.teleDia = day.tipo === 'habil' && dayEditTeleMode === 'dia';
+  day.teleTarde = day.tipo === 'habil' && dayEditTeleMode === 'tarde';
   day.notas = document.getElementById('de-notas').value.trim();
   renderTable();
   renderStats();
