@@ -5,6 +5,7 @@ const vm = require('node:vm');
 
 const html = fs.readFileSync(new URL('./index.html', `file://${__filename}`), 'utf8');
 const serviceWorker = fs.readFileSync(new URL('./sw.js', `file://${__filename}`), 'utf8');
+const incidentScript = fs.readFileSync(new URL('./js/incidencias.js', `file://${__filename}`), 'utf8');
 const embeddedManual = fs.readFileSync(new URL('./MANUAL_USUARIO.html', `file://${__filename}`), 'utf8');
 
 const extractFunction = name => {
@@ -66,9 +67,11 @@ const createContext = overrides => {
     Math,
     Date
   });
+  vm.runInContext(incidentScript, context);
   [
     'timeToMins',
     'minsToTime',
+    'toLocalIsoDate',
     'calcSuma',
     'calcFridaySalida'
   ].forEach(name => vm.runInContext(extractFunction(name), context));
@@ -97,6 +100,7 @@ const createTeleworkContext = (overrides = {}) => {
     activeSyncOperations: 0,
     syncErrorMessage: '',
     configSaveRequested: false,
+    configRevision: 0,
     configSavePromise: null,
     currentUser: null,
     isOnline: true,
@@ -118,6 +122,7 @@ const createTeleworkContext = (overrides = {}) => {
     _showConfigToast: () => {},
     ...overrides
   });
+  vm.runInContext(incidentScript, context);
   ['cfg-tele-year', 'cfg-tele-percent', 'cfg-tele-effective-1', 'cfg-tele-effective-2', 'cfg-tele-effective-3', 'cfg-tele-effective-4', 'cfg-tele-t1', 'cfg-tele-t2', 'cfg-tele-t3', 'cfg-tele-t4'].forEach(id => {
     inputs[id] = {value: '', style: {}};
   });
@@ -129,7 +134,7 @@ const createTeleworkContext = (overrides = {}) => {
   ].forEach(name => vm.runInContext(extractFunction(name), context));
   vm.runInContext(html.match(/^const _SEQ_FIELDS = .*;$/m)[0], context);
   [
-    'timeToMins', 'minsToTime', 'validateDaySequence', 'calcSuma', 'calcTeleTardeConsumed', 'isCompleteTeleworkPunch',
+    'timeToMins', 'minsToTime', 'toLocalIsoDate', 'isValidHolidayIso', 'validateDaySequence', 'calcSuma', 'calcTeleTardeConsumed', 'isCompleteTeleworkPunch',
     'parseTeleworkDuration', 'normalizeTeleworkAllocations', 'normalizeTeleworkPercentages', 'getTeleworkPercent', 'getTeleworkDayDeductions', 'getEffectiveTeleworkAllocation', 'updateTeleworkEffectiveLabels', 'updateTeleworkPercent', 'readTeleworkAllocations',
     'renderTeleworkConfig', 'changeTeleworkYear', 'updateTeleworkAllocation',
     'validateTeleworkTime', 'getTeleBolsaForQuarter', 'getQuarterForMonth',
@@ -168,6 +173,109 @@ const createWorkdayContext = (overrides = {}) => {
   ].forEach(name => vm.runInContext(extractFunction(name), context));
   return fixture;
 };
+
+test('Elecciones descuenta de T4 solo el trabajo fuera del tramo configurado', () => {
+  const day = createTeleDay(2026, 10, {date: new Date(2026, 10, 30), salida: '16:00'});
+  const followingDay = createTeleDay(2026, 11, {date: new Date(2026, 11, 1)});
+  const {context} = createWorkdayContext({months: [
+    {year: 2026, month: 10, days: [day]},
+    {year: 2026, month: 11, days: [followingDay]}
+  ]});
+  context.applyConfigToDOM({telet4: '20:00', incidencias: {'2026-11-30': {type: 'elecciones', hours: 5}}});
+  const cfg = context.getConfig(day.date);
+  const result = context.calculateBolsaDay(day, 0, cfg);
+  assert.equal(result.suma, 180);
+  assert.equal(result.expected, 163);
+  assert.equal(result.diario, 17);
+  assert.equal(context.getTeleDayConsumed(day, cfg), 180);
+  assert.equal(context.computeTeleBolsaPerDay()[0].bolsa, 17 * 60);
+  assert.equal(context.computeTeleBolsa(1).bolsa, 17 * 60);
+  assert.equal(context.computeBolsaUpTo(1), 17);
+  assert.equal(context.getTeleConsumedUntil({year: 2026, month: 10}, day.date), 180);
+  assert.equal(context.getTeleDayConsumed(followingDay, cfg), 420);
+  assert.equal(context.getTeleDayConsumed({...day, salida: '12:00'}, cfg), 0);
+  assert.equal(context.getTeleDayConsumed({...day, salida: ''}, cfg), 0);
+  assert.equal(context.getTeleDayConsumed({...day, tipo: 'festivo'}, cfg), 0);
+});
+
+test('Elecciones evita solapar pausas y se aplica igual con TARDE o sin teletrabajo', () => {
+  const day = createTeleDay(2026, 10, {
+    date: new Date(2026, 10, 30), entrada: '07:30', salida: '16:00',
+    desayunoIni: '08:30', desayunoFin: '09:00', comidaIni: '11:45', comidaFin: '12:30',
+    teleDia: false, teleTarde: true
+  });
+  const {context} = createWorkdayContext();
+  context.applyConfigToDOM({incidencias: {'2026-11-30': {type: 'elecciones', hours: 5}}});
+  const cfg = context.getConfig(day.date);
+  assert.equal(context.calcSuma(day, cfg), 210);
+  assert.equal(context.calcSuma({...day, teleTarde: false}, cfg), 210);
+  assert.equal(context.getTeleDayConsumed(day, cfg), 180);
+  assert.equal(context.getTeleDayConsumed({...day, teleTarde: false}, cfg), 0);
+  assert.equal(context.getTeleDayConsumed({...day, comidaIni: '', comidaFin: ''}, cfg), 0);
+});
+
+test('Elecciones ajusta la recomendación del viernes y conserva la salida sin fichar', () => {
+  const day = createTeleDay(2026, 10, {date: new Date(2026, 10, 27), salida: ''});
+  const {context} = createWorkdayContext();
+  context.applyConfigToDOM({incidencias: {'2026-11-27': {type: 'elecciones', hours: 5}}});
+  const cfg = context.getConfig(day.date);
+  const result = context.calculateBolsaDay(day, 60, cfg);
+  assert.equal(result.salida, '14:43');
+  assert.equal(result.abs, 0);
+  assert.equal(result.salidaAuto, true);
+  assert.equal(context.getTeleDayConsumed(day, cfg), 0);
+  assert.equal(day.salida, '');
+});
+
+test('conserva incidencias válidas en caché y en la configuración sincronizada', async () => {
+  let payload;
+  const {context, storage} = createTeleworkContext({
+    currentUser: {id: 'demo'}, currentSession: {access_token: 'test-token'},
+    SUPABASE_URL: 'https://test.example', SUPABASE_ANON_KEY: 'test-key',
+    fetch: async (_url, options) => {
+      payload = JSON.parse(options.body);
+      return {ok: true};
+    }
+  });
+  const valid = {'2026-11-30': {type: 'elecciones', hours: 5}};
+  context.applyConfigToDOM({incidencias: {
+    ...valid,
+    '2026-11-31': {type: 'elecciones', hours: 5},
+    '2026-12-01': {type: 'elecciones', hours: 6},
+    '2026-12-02': {type: 'elecciones', hours: 1.5},
+    '2026-12-03': {type: 'festivo', hours: 1}
+  }});
+  assert.equal(await context.saveConfig(), true);
+  assert.deepEqual(payload.incidencias, valid);
+  assert.deepEqual(JSON.parse(storage.get('test-cache')).config.incidencias, valid);
+  context.applyConfigToDOM({});
+  assert.equal(context.loadStateLocal(), true);
+  assert.equal(context.getElectionMinutes({tipo: 'habil', date: new Date(2026, 10, 30)}), 300);
+  const snapshot = context.createStateSnapshot();
+  assert.deepEqual(JSON.parse(JSON.stringify(snapshot.config.incidencias)), valid);
+  context.applyConfigToDOM({});
+  assert.equal(await context.saveConfig(), true);
+  assert.deepEqual(payload.incidencias, {});
+});
+
+test('una carga remota iniciada antes de guardar no sobrescribe la incidencia', async () => {
+  let returnRemoteConfig;
+  const remoteConfig = new Promise(resolve => { returnRemoteConfig = resolve; });
+  const {context} = createTeleworkContext({
+    currentUser: {id: 'demo'}, currentSession: {access_token: 'test-token'},
+    SUPABASE_URL: 'https://test.example', SUPABASE_ANON_KEY: 'test-key',
+    fetch: async (url, options) => {
+      if (options.method === 'POST') return {ok: true};
+      return {ok: true, json: () => url.includes('/config?') ? remoteConfig : []};
+    }
+  });
+  const loading = context.loadDataFromSupabase();
+  context.applyConfigToDOM({incidencias: {'2026-11-30': {type: 'elecciones', hours: 5}}});
+  assert.equal(await context.saveConfig(), true);
+  returnRemoteConfig([{incidencias: {}}]);
+  assert.equal(await loading, true);
+  assert.equal(context.getElectionMinutes({tipo: 'habil', date: new Date(2026, 10, 30)}), 300);
+});
 
 test('conserva la jornada anterior y aísla los cambios de minutaje de 2027', () => {
   const {context, inputs} = createWorkdayContext({months: [{year: 2026, month: 11, days: []}]});
@@ -1048,10 +1156,10 @@ test('el dashboard calcula cobertura y diferencia hasta hoy', () => {
     computeBolsaUpTo: () => 0,
     calculateBolsaDay: (day, abs) => ({
       abs: day.suma === null ? abs : abs + day.suma - 480,
+      expected: day.tipo === 'habil' ? 480 : 0,
       suma: day.suma,
       salida: '16:00'
     }),
-    getHoraDay: () => 480,
     timeToMins: value => value === '08:00' ? 480 : 960,
     getDashboardDayTeleMinutes: () => 0,
     getDashboardBucketLabel: () => 'Sem 1',
@@ -2120,6 +2228,7 @@ test('serializa guardados de configuración y termina con el estado más recient
   const firstSave = new Promise(resolve => { releaseFirst = resolve; });
   const context = vm.createContext({
     configSaveRequested: false,
+    configRevision: 0,
     configSavePromise: null,
     queueSyncChange: () => {},
     saveStateLocal: () => {},

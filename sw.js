@@ -1,8 +1,10 @@
-const APP_VERSION = '2.21.4';
+const APP_VERSION = '2.22.0';
 const CACHE_NAME = `fichajes-v${APP_VERSION}`;
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
+  './css/incidencias.css',
+  './js/incidencias.js',
   './manifest.json',
   './MANUAL_USUARIO.html',
   './Manual_de_usuario_Fichajes.docx'

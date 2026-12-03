@@ -12,6 +12,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="css/incidencias.css">
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
 <style>
   :root {
@@ -1854,11 +1855,11 @@
       class="version-trigger"
       id="release-notes-trigger"
       type="button"
-      aria-label="Ver notas de la versión 2.21.4"
+      aria-label="Ver notas de la versión 2.22.0"
       aria-haspopup="dialog"
       aria-controls="release-notes-modal"
       onclick="openReleaseNotesModal()"
-    ><span id="app-version">v2.21.4</span></button>
+    ><span id="app-version">v2.22.0</span></button>
     <button id="signout-btn" style="
       padding: 6px 12px;
       background: transparent;
@@ -1971,6 +1972,32 @@
       <div class="holiday-summary" id="holiday-summary">Calendario automático de Andalucía</div>
       <button class="btn btn-secondary holiday-manage-btn" onclick="openHolidaysModal()">Gestionar festivos</button>
     </div>
+
+    <details class="incident-section">
+      <summary class="section-title">Incidencias</summary>
+      <form class="config-grid" onsubmit="saveIncident(event)">
+        <div class="config-row">
+          <label class="config-label" for="incident-type">Tipo de incidencia</label>
+          <select class="config-input" id="incident-type" required data-manual-save="true" onchange="toggleIncidentFields(this.value)">
+            <option value="">Seleccionar tipo</option>
+            <option value="elecciones">Elecciones</option>
+          </select>
+        </div>
+        <fieldset class="config-grid incident-fields" id="incident-fields" hidden disabled>
+          <div class="config-row">
+            <label class="config-label" for="incident-date">Fecha</label>
+            <input class="config-input" id="incident-date" type="date" required data-manual-save="true">
+          </div>
+          <div class="config-row">
+            <label class="config-label" for="incident-hours">Horas no laborables desde las 08:00</label>
+            <input class="config-input" id="incident-hours" type="number" min="1" max="5" step="1" required data-manual-save="true">
+          </div>
+          <button type="submit" class="btn btn-primary">Guardar incidencia</button>
+        </fieldset>
+      </form>
+      <p class="incident-feedback" id="incident-feedback" role="status"></p>
+      <ul class="incident-list" id="incident-list" aria-label="Incidencias guardadas"></ul>
+    </details>
 
     <div>
       <div class="section-title">Resumen del mes</div>
@@ -2152,6 +2179,7 @@
   </div>
 </div>
 
+<script src="js/incidencias.js"></script>
 <script>
 const MONTH_NAMES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 const DAY_NAMES = ['Domingo','Lunes','Martes','Miércoles','Jueves','Viernes','Sábado'];
@@ -2166,6 +2194,15 @@ const DAY_TYPES = [
   { key: 'navidad',    label: 'Turno de navidad', color: '#ffb347' },
 ];
 const RELEASE_NOTES = [
+  {
+    version: '2.22.0',
+    date: '2026-12-03',
+    title: 'Incidencias de Elecciones',
+    changes: [
+      'Configura de 1 a 5 horas no laborables desde las 08:00 en una fecha concreta.',
+      'El tramo reduce el objetivo de la jornada y se excluye del tiempo trabajado y del consumo de teletrabajo.'
+    ]
+  },
   {
     version: '2.21.4',
     date: '2026-11-30',
@@ -2746,6 +2783,12 @@ function calcSuma(day, cfg) {
 
   if (entrada === null || salida === null) return null;
 
+  const electionMinutes = getElectionMinutes(day);
+  if (electionMinutes) {
+    const {morning, afternoon} = getElectionWork(day, cfg, electionMinutes);
+    return Math.min(morning + afternoon, 11 * 60);
+  }
+
   const effectiveEntrada = Math.max(entrada, cfg.hourIn);
   const hasTarde         = comIni !== null && comFin !== null;
 
@@ -2783,6 +2826,8 @@ function calcFridaySalida(day, absPrev, cfg) {
     : 0;
   // Hours needed = target horaDay minus current ABS carry-in
   const needed = (cfg.horaDay || 0) - Math.max(absPrev || 0, 0);
+  const electionMinutes = getElectionMinutes(day);
+  if (electionMinutes) return getElectionFridayExit(day, cfg, needed, electionMinutes);
   const salida = effectiveEntrada + desPenalty + needed;
   return Math.max(salida, cfg.horaMinsalida);
 }
@@ -3467,8 +3512,12 @@ function applyBolsaBoundaryForDate(date, abs) {
  */
 function calculateBolsaDay(day, abs, cfg) {
   const nextAbs = applyBolsaBoundaryForDate(day.date, abs);
+  const electionMinutes = getElectionMinutes(day);
+  const expected = day.tipo === 'habil' ? Math.max(getHoraDay(day.date) - electionMinutes, 0) : 0;
   const result = {
     abs: nextAbs,
+    expected,
+    electionMinutes,
     salida: day.salida,
     salidaRecomendada: '',
     salidaAuto: false,
@@ -3483,7 +3532,7 @@ function calculateBolsaDay(day, abs, cfg) {
     const autoSalida = calcFridaySalida(
       day,
       nextAbs,
-      {...cfg, horaDay: getHoraDay(day.date)}
+      {...cfg, horaDay: expected}
     );
     if (autoSalida !== null) {
       result.salidaRecomendada = minsToTime(autoSalida);
@@ -3500,7 +3549,7 @@ function calculateBolsaDay(day, abs, cfg) {
   result.suma = calcSuma(calculatedDay, cfg);
   if (result.suma === null) return result;
 
-  result.diario = result.suma - getHoraDay(day.date);
+  result.diario = result.suma - expected;
   result.abs = isFriday
     ? Math.min(nextAbs + result.diario, getBolsaCap(day.date))
     : nextAbs + result.diario;
@@ -3723,6 +3772,8 @@ function getTeleDayConsumed(day, cfg) {
   const suma = calcSuma(day, cfg);
   if (!Number.isFinite(suma) || suma <= 0) return 0;
   if (day.teleDia) return suma;
+  const electionMinutes = getElectionMinutes(day);
+  if (electionMinutes) return Math.min(suma, getElectionWork(day, cfg, electionMinutes).afternoon);
   return Math.min(suma, calcTeleTardeConsumed(day, cfg));
 }
 
@@ -3900,6 +3951,7 @@ function renderTodayPanelMarkup(now = new Date()) {
       ? ' · Teletrabajo'
       : (data.day.teleTarde ? ' · Teletrabajo tarde' : '');
     status.label += teleLabel;
+    const electionMinutes = getElectionMinutes(data.day);
     body = `<div class="today-panel-metrics">
       <div class="today-panel-metric">
         <div class="today-panel-metric-label">Entrada</div>
@@ -3925,7 +3977,7 @@ function renderTodayPanelMarkup(now = new Date()) {
         <div class="today-panel-metric-label">Bolsa</div>
         <div class="today-panel-metric-value ${balanceClass}">${minsToTime(metrics.balance)}</div>
       </div>
-    </div>`;
+    </div>${electionMinutes ? `<div class="day-incident">${getElectionLabel(electionMinutes)}</div>` : ''}`;
     const actionLabels = {
       'not-started': 'Abrir fichaje',
       'in-progress': 'Completar fichaje',
@@ -4050,7 +4102,7 @@ function renderTable() {
     ].filter(Boolean).join(' ');
     rows += `<tr ${rowClasses ? `class="${rowClasses}"` : ''} data-idx="${i}">
       <td class="date-col" data-label="Fecha">${dateStr}</td>
-      <td class="day-col" data-label="Día">${dayName}</td>
+      <td class="day-col" data-label="Día">${dayName}${bolsaDay.electionMinutes ? `<span class="day-incident">${getElectionLabel(bolsaDay.electionMinutes)}</span>` : ''}</td>
       <td data-label="Entrada">${renderTimeDisplay(day.entrada)}</td>
       <td class="mobile-hidden" data-label="Desayuno inicio">${renderTimeDisplay(day.desayunoIni)}</td>
       <td class="mobile-hidden" data-label="Desayuno fin">${renderTimeDisplay(day.desayunoFin)}</td>
@@ -4127,7 +4179,7 @@ function renderStats() {
     if (!day.entrada) continue;
     if (bolsaDay.suma !== null) {
       totalSuma += bolsaDay.suma;
-      expected += getHoraDay(day.date);
+      expected += bolsaDay.expected;
       days++;
 
       const entrada = timeToMins(day.entrada);
@@ -4143,8 +4195,11 @@ function renderStats() {
 
       if (comidaIni !== null && comidaFin !== null) {
         splitDays++;
-        morningMinutes += Math.max(comidaIni - effectiveEntrada - desayunoMinutes, 0);
-        afternoonMinutes += Math.max(salida - comidaFin, 0);
+        const electionWork = bolsaDay.electionMinutes
+          ? getElectionWork({...day, salida: bolsaDay.salida}, cfg, bolsaDay.electionMinutes)
+          : null;
+        morningMinutes += electionWork?.morning ?? Math.max(comidaIni - effectiveEntrada - desayunoMinutes, 0);
+        afternoonMinutes += electionWork?.afternoon ?? Math.max(salida - comidaFin, 0);
       } else {
         singleDays++;
         morningMinutes += bolsaDay.suma;
@@ -4373,7 +4428,7 @@ function buildDashboardData() {
       typeCounts[day.tipo] = (typeCounts[day.tipo] || 0) + 1;
 
       const isHabil = day.tipo === 'habil';
-      const dayExpected = isHabil ? getHoraDay(day.date) : 0;
+      const dayExpected = bolsaDay.expected;
       const isComplete = isHabil && Boolean(day.entrada) && bolsaDay.suma !== null;
       const dayWorked = isComplete ? bolsaDay.suma : 0;
 
@@ -4393,8 +4448,11 @@ function buildDashboardData() {
             : 0;
           if (entry !== null && exit !== null && comidaIni !== null && comidaFin !== null) {
             splitDays++;
-            morningMinutes += Math.max(comidaIni - Math.max(entry, cfg.hourIn) - desayunoPenalty, 0);
-            afternoonMinutes += Math.max(exit - comidaFin, 0);
+            const electionWork = bolsaDay.electionMinutes
+              ? getElectionWork({...day, salida: bolsaDay.salida}, cfg, bolsaDay.electionMinutes)
+              : null;
+            morningMinutes += electionWork?.morning ?? Math.max(comidaIni - Math.max(entry, cfg.hourIn) - desayunoPenalty, 0);
+            afternoonMinutes += electionWork?.afternoon ?? Math.max(exit - comidaFin, 0);
           } else {
             singleDays++;
             morningMinutes += dayWorked;
@@ -5026,6 +5084,7 @@ function readConfigFromDOM() {
     teleworkByYear: normalizeTeleworkAllocations(teleworkAllocations),
     teleworkPercentByYear: normalizeTeleworkPercentages(teleworkPercentByYear),
     festivos:    normalizeHolidayCalendars(holidayCalendars),
+    incidencias: normalizeIncidents(incidentsByDate)
   };
 }
 
@@ -5042,6 +5101,8 @@ function applyConfigToDOM(cfg) {
   renderTeleworkConfig();
   holidayCalendars = normalizeHolidayCalendars(cfg.festivos ?? cfg.holidays ?? {});
   renderHolidaySummary();
+  incidentsByDate = normalizeIncidents(cfg.incidencias);
+  renderIncidents();
 }
 
 // ── Import modal ─────────────────────────────────────────────────────────────
@@ -5781,6 +5842,7 @@ let lastRemoteRefreshAt = 0;
 const REMOTE_REFRESH_MIN_INTERVAL_MS = 2000;
 let configSavePromise = null;
 let configSaveRequested = false;
+let configRevision = 0;
 const daySaveStates = new Map();
 
 function queueSyncChange(key) {
@@ -6423,11 +6485,12 @@ async function performSaveConfig() {
       telet4: config.teleT4,
       teletrabajo_anual: config.teleworkByYear,
       teletrabajo_porcentaje_anual: config.teleworkPercentByYear,
-      festivos: normalizeHolidayCalendars(holidayCalendars)
+      festivos: config.festivos,
+      incidencias: config.incidencias
     };
     console.log('saveConfig payload:', JSON.stringify(payload));
     // Upsert: crea la fila si no existe, la actualiza si ya existe (on_conflict=user_id)
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/config?on_conflict=user_id`, {
+    const upsert = () => fetch(`${SUPABASE_URL}/rest/v1/config?on_conflict=user_id`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -6437,8 +6500,20 @@ async function performSaveConfig() {
       },
       body: JSON.stringify(payload)
     });
+    let res = await upsert();
+    let errText = res.ok ? '' : await res.text();
+    if (res.status === 400 && errText.includes('PGRST204') && errText.includes("'incidencias'")) {
+      if (Object.keys(payload.incidencias).length) {
+        const message = 'Falta activar Incidencias en Supabase. Cambios guardados localmente.';
+        _showConfigToast(message, true);
+        finishSyncOperation(syncKey, false, message);
+        return false;
+      }
+      delete payload.incidencias;
+      res = await upsert();
+      errText = res.ok ? '' : await res.text();
+    }
     if (!res.ok) {
-      const errText = await res.text();
       // Si el token expiró durante la sesión, intentar renovar y reintentar
       if (res.status === 401) {
         console.warn('saveConfig: 401, intentando renovar token...');
@@ -6494,6 +6569,7 @@ async function performSaveConfig() {
 }
 
 function saveConfig() {
+  configRevision++;
   configSaveRequested = true;
   queueSyncChange('config');
   saveStateLocal();
@@ -6517,6 +6593,7 @@ function saveConfig() {
 
 async function loadDataFromSupabase() {
   if (!currentUser) return false;
+  const startingConfigRevision = configRevision;
 
   try {
     console.log('Cargando datos de Supabase para user:', currentUser.id);
@@ -6592,14 +6669,8 @@ async function loadDataFromSupabase() {
     );
     console.log('Config response:', cfgRes.status);
     const cfgData = await cfgRes.json();
-    console.log('Config data:', cfgData);
-    if (cfgRes.ok && cfgData.length > 0) {
-      const cfg = cfgData[0];
-      console.log('Config keys:', Object.keys(cfg));
-      applyConfigToDOM(cfg);
-    } else if (cfgRes.ok && cfgData.length === 0) {
-      // Sin fila de config: no sobreescribir con defaults; se creará cuando el usuario cambie un valor
-      console.log('Sin config en Supabase para este usuario (se creará al guardar manualmente).');
+    if (cfgRes.ok && cfgData.length > 0 && startingConfigRevision === configRevision && !syncQueue.includes('config')) {
+      applyConfigToDOM(cfgData[0]);
     }
 
     // Corregir datos existentes guardados con desfase UTC (toISOString en zona UTC+N)

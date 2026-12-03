@@ -1,0 +1,57 @@
+.incident-section > summary {
+  cursor: pointer;
+  margin-bottom: 0;
+}
+
+.incident-section[open] > summary {
+  margin-bottom: 12px;
+}
+
+.incident-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.incident-fields[hidden],
+.incident-list:empty {
+  display: none;
+}
+
+.incident-list {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+}
+
+.incident-item {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.incident-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.incident-feedback {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.incident-feedback:not(:empty) {
+  margin-top: 8px;
+}
+
+.day-incident {
+  display: block;
+  margin-top: 3px;
+  color: var(--accent);
+  font-size: 10px;
+}

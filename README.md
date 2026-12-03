@@ -5,6 +5,8 @@
 ```
 fichajes/
 ├── index.html      ← Aplicación completa
+├── css/incidencias.css
+├── js/incidencias.js
 ├── manifest.json   ← Configuración PWA (nombre, icono, colores)
 ├── sw.js           ← Service worker (cache offline + actualizaciones)
 ├── icon-192.png    ← Icono para Android / escritorio
@@ -20,7 +22,7 @@ No se envía nada a ningún servidor externo.
 
 1. Crea una cuenta en https://github.com si no tienes una
 2. Crea un repositorio nuevo (ej: `fichajes`), márcalo como **público**
-3. Sube los 5 ficheros (botón "Add file → Upload files")
+3. Sube los ficheros de la aplicación conservando sus carpetas (botón "Add file → Upload files")
 4. Ve a **Settings → Pages → Branch: main → Save**
 5. En 1-2 minutos tu app estará en `https://TU-USUARIO.github.io/fichajes`
 
@@ -92,6 +94,16 @@ Para forzar actualización inmediata: incrementa `CACHE_VERSION` en `sw.js`
 ---
 
 ## Persistencia de datos
+
+### Incidencias de Elecciones (v2.22.0)
+
+En **Incidencias**, selecciona **Elecciones**, la fecha y de 1 a 5 horas. El
+tramo desde las 08:00 reduce el objetivo de la jornada y se excluye de las horas
+trabajadas y de la bolsa de teletrabajo. Puedes editar o eliminar la incidencia
+desde la lista.
+
+Las incidencias se incluyen en el backup JSON. Para habilitar la sincronización
+en otro proyecto de Supabase, aplica `tools/enable_incidents.sql`.
 
 ### Configuración de jornada por año (v2.20.0)
 
